@@ -1,0 +1,277 @@
+It breaks down Azure DevOps Pipeline issues across 6 primary domains, covering real-time scenarios, log signatures, detailed troubleshooting workflows, and resolutions.
+Git Repository Structure
+this structure works well for easy navigation and team contributions:
+.
+├── README.md
+├── agents-and-pools/
+│   ├── issue-1.1-parallel-job-queued.md
+│   ├── issue-1.2-agent-offline.md
+│   └── issue-1.3-capability-mismatch.md
+├── authentication-and-security/
+│   ├── issue-2.1-service-connection-auth.md
+│   ├── issue-2.2-service-principal-expiry.md
+│   └── issue-2.3-keyvault-access-denied.md
+├── yaml-and-variables/
+│   ├── issue-3.1-secret-variables-scope.md
+│   ├── issue-3.2-cross-job-output-variables.md
+│   └── issue-3.3-yaml-syntax-validation.md
+├── artifacts-and-caching/
+│   ├── issue-4.1-artifact-download-forbidden.md
+│   └── issue-4.2-cache-key-misses.md
+├── deployment-targets/
+│   ├── issue-5.1-aks-cluster-unreachable.md
+│   └── issue-5.2-appservice-file-locked.md
+└── triggers-and-policies/
+    ├── issue-6.1-pr-build-validation-stuck.md
+    └── issue-6.2-ci-trigger-path-filters.md
+
+
+Domain 1: Agent Infrastructure & Pool Issues
+
+Issue 1.1: Job Stuck Indefinitely in Queued State (No Parallelism / Agent Quota Exceeded)
+ * Symptom / Error Log:
+   No hosted parallelism has been purchased or granted. To request a free tier, please submit a request...
+# OR
+This agent request is waiting for an available agent in pool 'Azure Pipelines'.
+
+ * Root Cause: Free-tier parallel job grants are no longer automatic for new Microsoft-hosted organizations to prevent cryptomining. Alternatively, all purchased parallel slots in the organization are currently occupied by concurrent runs.
+ * Troubleshooting Steps:
+   * Navigate to Organization Settings > Pipelines > Parallel jobs.
+   * Inspect the current running jobs count against the limit under Microsoft-hosted and Self-hosted.
+   * If using Microsoft-hosted and limit shows 0, submit a request form or link an active Azure subscription in Organization Settings > Billing.
+ * Resolution:
+   * Immediate: Set up a temporary self-hosted agent or cancel lower-priority queued pipeline runs.
+   * Permanent: Attach an Azure Billing subscription to purchase additional parallel job slots or transition high-frequency builds to an auto-scaling self-hosted agent pool (e.g., Virtual Machine Scale Sets or Azure Container Apps jobs).
+
+Issue 1.2: Self-Hosted Agent Shows "Offline" or Unresponsive
+ * Symptom / Error Log:
+   The agent <AgentName> is offline and cannot accept jobs.
+
+ * Root Cause: The vsts-agent background service crashed, the VM hosted on-premises or in Azure lost network connectivity to [https://dev.azure.com](https://dev.azure.com), or the Personal Access Token (PAT) used for agent registration expired.
+ * Troubleshooting Steps:
+   * SSH/RDP into the agent host machine.
+   * Check the agent service status:
+     * Linux: sudo systemctl status vsts.agent.<org>.<pool>.<agentName>.service
+     * Windows: Check Services console (services.msc) for Azure Pipelines Agent.
+   * Inspect agent runtime logs under the agent directory: _diag/Agent_<date>.log.
+   * Verify outbound connectivity on port 443 to *.dev.azure.com and *.vstmso.visualstudio.com.
+ * Resolution:
+   * Service Crash: Restart the service (sudo systemctl restart vsts.agent.*).
+   * PAT Expiration: Re-configure the agent using ./config.sh --unconfig followed by ./config.sh supplying a fresh PAT with Agent Pools (Read & Manage) scope.
+
+Issue 1.3: Capability Mismatch Failure ("No agent found which satisfies demands")
+ * Symptom / Error Log:
+   No agent found in pool 'Private-Linux-Pool' which satisfies the following demands:
+  npm
+  Agent.Version -gtVersion 2.210.0
+
+ * Root Cause: The pipeline YAML specifies demands or task requirements (like npm, maven, docker) that are either not installed on the self-hosted host or not exposed in the agent's environment capabilities.
+ * Troubleshooting Steps:
+   * Go to Project Settings > Agent pools > Select Pool > Select Agent > Capabilities.
+   * Check if the demanded executable path is present under System capabilities.
+   * Verify if the tool was installed after the agent service was started (the agent scans environment variables only on startup).
+ * Resolution:
+   * If installed: Restart the agent service so it re-scans installed binaries into system capabilities.
+   * If missing: Install the tool on the host VM or manually declare a key-value pair under User capabilities in the Azure DevOps Agent UI.
+
+
+Domain 2: Authentication, Security & Service Connections
+
+Issue 2.1: Service Connection Authorization Error (Resource authorization issue)
+ * Symptom / Error Log:
+   There was a resource authorization issue: "The pipeline is not authorized to use the requested service connection(s) <ServiceConnectionName>."
+
+ * Root Cause: Pipeline security settings restrict pipeline runs from accessing newly created service connections unless explicitly granted.
+ * Troubleshooting Steps:
+   * Go to Project Settings > Pipelines > Service connections.
+   * Click the failing Service Connection > Top right ... menu > Security.
+   * Check the Pipeline permissions list to see if the pipeline is explicitly listed.
+ * Resolution:
+   * Individual Fix: Click Grant permission directly on the failed pipeline run screen, or manually add the pipeline under the Service Connection's Security tab.
+   * Organization/Project Level: Toggle Grant access permission to all pipelines if your environment permits open usage across pipelines.
+
+Issue 2.2: Service Principal Credential Expiration / Access Token Failure
+ * Symptom / Error Log:
+   Could not fetch access token for Azure. Verify configured service principal has valid credentials.
+# OR
+AADSTS7000215: Invalid client secret provided. Ensure the secret being sent in the request is the raw client secret value.
+
+ * Root Cause: The Azure AD / Entra ID App Registration Client Secret associated with an Azure Resource Manager (ARM) Service Connection has expired.
+ * Troubleshooting Steps:
+   * Go to Azure Portal > Microsoft Entra ID > App registrations > Search for the SP registered for Azure DevOps.
+   * Select Certificates & secrets and verify the expiry date.
+   * Go to Azure DevOps Project Settings > Service connections > Select connection > Click Edit.
+ * Resolution:
+   * Automatic SP: Click Edit on the ARM Service Connection and hit Save (this triggers Azure DevOps to automatically renew the secret in Entra ID).
+   * Workload Identity Federation (Recommended): Convert the Service Connection to Workload Identity Federation (automatic or manual) to eliminate client secrets entirely using OIDC trust.
+
+Issue 2.3: Azure Key Vault Task Access Denied
+ * Symptom / Error Log:
+   ##[error]Access denied. The user, group or application does not have secrets get permission on key vault '<VaultName>'.
+
+ * Root Cause: The principal linked to the Service Connection lacks the required RBAC role or Access Policy in Azure Key Vault.
+ * Troubleshooting Steps:
+   * Identify the Service Principal Object ID associated with the ARM Service Connection.
+   * In Azure Portal, navigate to your Key Vault > Settings > Configuration database to see whether it uses Azure RBAC or Vault Access Policy.
+ * Resolution:
+   * For RBAC Model: Go to Key Vault > Access Control (IAM) > Assign Key Vault Secrets User role to the Service Principal.
+   * For Vault Access Policy Model: Go to Key Vault > Access policies > Add Access Policy > Grant Get and List permissions under Secret Permissions to the Service Principal.
+
+
+Domain 3: YAML Syntax, Schemas & Variable Scope
+
+Issue 3.1: Secret Variables Not Resolving in Script Tasks
+ * Symptom / Error Log:
+   Connecting with API Key: 
+# Value outputs as blank string "" inside bash/powershell scripts.
+
+ * Root Cause: For security, Azure DevOps explicitly redacts secret variables (marked with the lock icon in the UI or coming from Key Vault) and does not automatically pass them as environment variables to scripts.
+ * Troubleshooting Steps:
+   * Check the variable definition in the UI pipeline library/variables tab to see if the lock icon is enabled.
+   * Inspect the YAML script or PowerShell@2 task configuration for missing env: mapping blocks.
+ * Resolution:
+   * Explicitly map the secret variable into the task's env section:
+     - task: Bash@3
+  inputs:
+    targetType: 'inline'
+    script: |
+      echo "Token length is ${#MY_TOKEN}"
+  env:
+    MY_TOKEN: $(mySecretVariable) # Required explicit mapping
+
+
+Issue 3.2: Dynamic Variable Assignment Scope Error Across Stages/Jobs
+ * Symptom / Error Log:
+   Variable 'BUILD_ARTIFACT_VERSION' is not defined in job 'Deploy_Stage'.
+
+ * Root Cause: Standard script variables exported via echo "##vso[task.setvariable...]" default to the current job scope unless explicitly declared as an output variable and referenced using dependency syntax in subsequent jobs/stages.
+ * Troubleshooting Steps:
+   * Inspect the variable creation step syntax: Ensure isoutput=true is appended to the setvariable logging command.
+   * Verify that downstream jobs explicitly declare dependsOn and reference the variable via $[ dependencies.<JobName>.outputs['<StepName>.<VarName>'] ].
+ * Resolution:
+   * Set variable with output flag:
+     - bash: echo "##vso[task.setvariable variable=APP_VER;isoutput=true]1.2.3"
+  name: SetVer
+
+   * Access in a downstream job:
+     - job: Deploy
+  dependsOn: Build
+  variables:
+    VERSION: $[ dependencies.Build.outputs['SetVer.APP_VER'] ]
+
+
+Issue 3.3: Schema Validation Failure ("Mapping values are not allowed in this context")
+ * Symptom / Error Log:
+   /azure-pipelines.yml (Line: 18, Col: 5): Mapping values are not allowed in this context.
+
+ * Root Cause: YAML indentation syntax error (e.g., using tabs instead of 2-space indentation or misplaced array hyphens -).
+ * Troubleshooting Steps:
+   * Copy the YAML snippet into an online YAML linter or use the Validate feature in the Azure DevOps Pipeline Editor.
+   * Look at the indicated line number for tab spaces or misaligned parent-child mappings.
+ * Resolution: Convert all tab stops to 2 spaces and ensure proper block hierarchy (pool, stages, jobs, steps).
+
+
+Domain 4: Artifacts, Caching & Dependency Management
+
+Issue 4.1: Artifact Download Failure (Artifact not found or Permission Error)
+ * Symptom / Error Log:
+   ##[error]Artifact Drop was not found for build <BuildID>.
+# OR
+##[error]403 Forbidden - Build Service lacks feed permissions.
+
+ * Root Cause: The PublishPipelineArtifact@1 step did not finish successfully in the upstream job, or the downstream job is running under a build identity that lacks cross-project/feed read permissions.
+ * Troubleshooting Steps:
+   * Check if the artifact was published in the upstream build summary view under Related > Published Artifacts.
+   * Verify if the download task specifies the correct artifactName.
+   * Go to Project Settings > Pipelines > Settings > Check Limit job authorization scope.
+ * Resolution:
+   * Disable Limit job authorization scope to current project if pulling artifacts across projects.
+   * In Azure Artifacts feeds, add [Project Name] Build Service ([Org Name]) as a Contributor/Reader.
+
+Issue 4.2: Caching Task Misses Due to Dynamic File Changes
+ * Symptom / Error Log:
+   Information, No cache entry found for keys: npm | "Linux" | package-lock.json
+# Pipeline downloads all packages every run despite cache setup.
+
+ * Root Cause: The cache key calculation depends on a lock file (package-lock.json, pom.xml, packages.lock.json) whose hash changes dynamically because a build step modifies it before the cache restoration/creation step runs.
+ * Troubleshooting Steps:
+   * Compare the hash of package-lock.json before and after running build scripts.
+   * Ensure the Cache@2 task is placed at the very top of the steps list before any install/build commands execute.
+ * Resolution:
+   * Position Cache@2 prior to setup tasks.
+   * Provide fallback restoreKeys so partial cache hits still reduce download times:
+     - task: Cache@2
+  inputs:
+    key: 'npm | "$(Agent.OS)" | package-lock.json'
+    restoreKeys: |
+      npm | "$(Agent.OS)"
+    path: $(Pipeline.Workspace)/.npm
+
+
+Domain 5: Deployment & Target Infrastructure Integration
+
+Issue 5.1: AKS Deployment Failure (Kubectl Unauthorized / Cluster Unreachable)
+ * Symptom / Error Log:
+   Unable to connect to the server: dial tcp 10.0.0.4:443: i/o timeout
+# OR
+error: You must be logged in to the server (Unauthorized)
+
+ * Root Cause: Either the self-hosted pipeline agent cannot reach the private IP endpoint of an Azure Kubernetes Service (AKS) cluster, or the Service Connection certificate/kubeconfig token has expired.
+ * Troubleshooting Steps:
+   * Check if the target AKS cluster has API Server Authorized IP Ranges or Private Cluster enabled.
+   * Run nslookup <aks-api-fqdn> from the agent machine to check if it resolves to a private IP inaccessible from public hosted agents.
+ * Resolution:
+   * For Private AKS Clusters: Route pipeline execution through a self-hosted agent located within the same VNet (or peered VNet/ExpressRoute).
+   * Update Kubernetes Service Connection in Azure DevOps settings to refresh cluster admin/exec tokens.
+
+Issue 5.2: Azure App Service Deployment Lock (File in Use / 409 Conflict)
+ * Symptom / Error Log:
+   ##[error]Error: Could not complete the operation. File is locked by another process. (409 Conflict)
+
+ * Root Cause: The IIS/Kestrel process on Azure App Service holds active file handles on DLLs or binaries while AzureWebApp@1 attempts to overwrite them via Zip Deploy or Kudu API.
+ * Troubleshooting Steps:
+   * Check if the App Service is configured with WEBSITE_RUN_FROM_PACKAGE = 1.
+   * Check Kudu deployment logs at https://<appname>.scm.azurewebsites.net/api/vfs/LogFiles/.
+ * Resolution:
+   * Enable app offline settings before deploying by setting enableCustomDeployment: true and adding takeAppOfflineFlag: true in AzureWebApp@1:
+     - task: AzureWebApp@1
+  inputs:
+    azureSubscription: 'ARM-Service-Conn'
+    appType: 'webApp'
+    appName: 'my-app-service'
+    package: '$(Pipeline.Workspace)/drop/*.zip'
+    takeAppOfflineFlag: true
+
+   * Best Practice: Use Deployment Slots (slotName: 'staging') and execute auto-swap to eliminate deployment locks and downtime entirely.
+
+
+Domain 6: Trigger, PR & Branch Policy Failures
+
+Issue 6.1: Pull Request Trigger Fails to Run or Missing Status Checks
+ * Symptom / Error Log:
+   Required policy check 'Build Validation' failed or stuck in 'Waiting for build'.
+
+ * Root Cause: Branch Policy in Azure Repos is requiring a build validation pipeline that is disabled, deleted, or missing PR trigger permissions.
+ * Troubleshooting Steps:
+   * Go to Project Settings > Repositories > Select target repository > Branch Policies > Select target branch (e.g., main).
+   * Inspect Build Validation entries. Verify that the configured pipeline definition exists and is active.
+ * Resolution:
+   * Re-link the correct YAML pipeline in the Branch Policy settings.
+   * Verify the pipeline YAML contains explicit PR trigger blocks (or does not conflict with branch policy overrides):
+     pr:
+  branches:
+    include:
+      - main
+      - release/*
+
+Issue 6.2: CI Pipeline Trigger Not Executing on Git Push
+ * Symptom / Error Log:
+   Code pushed to repository, but no pipeline run is triggered.
+ * Root Cause: Trigger filters in YAML exclude the modified path, or the pipeline UI setting "Override YAML trigger from here" is accidentally checked.
+ * Troubleshooting Steps:
+   * Open the pipeline in Azure DevOps > Click Edit > Top right ... menu > Triggers.
+   * Check if Override the YAML trigger from here is enabled under the YAML tab.
+   * Inspect trigger: path filters in the YAML file to see if commits only affected excluded paths (e.g., paths: exclude: [ 'docs/*' ]).
+ * Resolution:
+   * Uncheck UI trigger overrides so the YAML definition controls triggering logic.
+   * Adjust path filters in YAML to match your target source tree.
